@@ -1,8 +1,20 @@
 -module(nova_otel_demo_SUITE).
 -behaviour(ct_suite).
 
--compile(export_all).
--compile(nowarn_export_all).
+-export([all/0,
+         init_per_suite/1,
+         end_per_suite/1,
+         init_per_testcase/2,
+         end_per_testcase/2]).
+-export([span_created_on_request/1,
+         span_captures_status_code/1,
+         span_error_on_5xx/1,
+         plugin_sets_controller_info/1,
+         trace_context_propagation/1,
+         metric_request_duration/1,
+         metric_active_requests/1,
+         metric_body_sizes/1,
+         slow_endpoint_duration_variance/1]).
 
 -include_lib("common_test/include/ct.hrl").
 -include_lib("stdlib/include/assert.hrl").
@@ -74,7 +86,7 @@ span_created_on_request(_Config) ->
     receive
         {span, Span = #span{name = Name}} ->
             ?assertEqual(<<"HTTP GET">>, Name),
-            Attrs = otel_attributes:map(Span#span.attributes),
+            Attrs = span_attributes(Span),
             ?assertEqual(<<"GET">>, maps:get('http.request.method', Attrs)),
             ?assertEqual(<<"/hello">>, maps:get('url.path', Attrs)),
             ?assertEqual(<<"http">>, maps:get('url.scheme', Attrs)),
@@ -93,7 +105,7 @@ span_captures_status_code(_Config) ->
 
     receive
         {span, Span = #span{}} ->
-            Attrs = otel_attributes:map(Span#span.attributes),
+            Attrs = span_attributes(Span),
             ?assertEqual(200, maps:get('http.response.status_code', Attrs))
     after 5000 ->
         ct:fail(timeout_waiting_for_span)
@@ -125,7 +137,7 @@ plugin_sets_controller_info(_Config) ->
     receive
         {span, Span = #span{name = Name}} ->
             ?assertEqual(<<"GET /hello">>, Name),
-            Attrs = otel_attributes:map(Span#span.attributes),
+            Attrs = span_attributes(Span),
             ?assertEqual(<<"nova_otel_demo">>, maps:get('nova.app', Attrs)),
             ?assertEqual(<<"demo_controller">>, maps:get('nova.controller', Attrs)),
             ?assertEqual(<<"hello">>, maps:get('nova.action', Attrs))
@@ -173,10 +185,10 @@ metric_request_duration(_Config) ->
                               'http.request.method' => <<"GET">>}, Datapoints),
         ?assert(DP#histogram_datapoint.sum >= 0),
         ?assert(DP#histogram_datapoint.count >= 1),
-        Attrs = DP#histogram_datapoint.attributes,
-        ?assertEqual(<<"http">>, maps:get('url.scheme', Attrs)),
-        ?assertEqual(<<"localhost">>, maps:get('server.address', Attrs)),
-        ?assertEqual(8080, maps:get('server.port', Attrs))
+        ?assertMatch(#{'url.scheme' := <<"http">>,
+                       'server.address' := <<"localhost">>,
+                       'server.port' := 8080},
+                     DP#histogram_datapoint.attributes)
     end).
 
 metric_active_requests(_Config) ->
@@ -275,6 +287,9 @@ make_req(Method, Path, ExtraHeaders) ->
       cert => undefined,
       pid => self(),
       streamid => 1}.
+
+span_attributes(#span{attributes = Attributes}) when is_tuple(Attributes) ->
+    otel_attributes:map(Attributes).
 
 drain_spans() ->
     receive {span, _} -> drain_spans()
